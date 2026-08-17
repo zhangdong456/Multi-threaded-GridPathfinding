@@ -1,0 +1,16 @@
+{
+    "name": "GridPathfinding.Demo",
+    "rootNamespace": "GridPathfinding.Demo",
+    "references": [
+        "GridPathfinding.Runtime"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}
