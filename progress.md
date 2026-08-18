@@ -1,5 +1,26 @@
 # 工程进展
 
+## v2：NavMesh 大规模寻路子系统（2026-08-18 完成）
+
+- **需求确认**：4 个决策点已与用户确认（允许 com.unity.ai.navigation 官方包；RVO 避让 + NavMeshObstacle 雕刻两者都要；Standalone ≥250 FPS、Editor 尽力；独立子模块并存），规格见 PRD.md 第 8~13 节
+- **包**：manifest.json 增加 `com.unity.ai.navigation: 1.1.5`
+- **新子系统**（`Assets/PathFinding/NavMesh/`，v1 零改动并存）：
+  - NavMeshPathManager（单例调度器，架构镜像 GridManager，请求队列 ≤64/帧）
+  - NavMeshPathAgent（SetDestination / OnObstacleAhead / syncTransform，事件形状与 v1 一致）
+  - NavMeshPathfindJob（**非 Burst** 多线程：NavMeshQuery 是 native 调用；每 worker 线程一个 query 实例，`[NativeSetThreadIndex]` 索引）+ 漏斗算法（FunnelAlgorithm.cs，无 [BurstCompile]，同 v1 AStarSolver 处理）
+  - NavMeshSimulationJobs（Burst 移动/RVO + 非 Burst NavMesh 高度采样贴地，无物理射线）
+  - 空间哈希 BuildSpatialHashJob 直接复用 v1
+  - Editor：菜单 `GridPathfinding/Create NavMesh Demo Scene` 一键烘焙 + 生成场景（可 batchmode -executeMethod 调用）
+  - Demo：1000 NPC 实例化渲染、漫游/右键指挥、C 键 NavMeshObstacle 雕刻演示（默认关、限 4 个）、FPS 面板
+  - PlayMode 冒烟测试：运行时 BuildNavMesh 烘焙，1000 agent / 600 帧
+- **验证数据**：
+  - 编译 0 error CS（Logs/compile.log）
+  - PlayMode 2/2 通过：v2 `avgFrame=0.52ms registered=1000 moved=1000`；v1 回归 `avgFrame=1.59ms moved=997` 无损
+  - `Assets/PathFinding/NavMesh/Demo/NavMeshDemo.unity` + 已烘焙 NavMeshData 资产生成，已注册 Build Settings
+- **待人工验证**：Standalone Release ≥250 FPS 与 Editor Play 实测（batchmode 无渲染帧率）；雕刻障碍开启时帧率表现
+
+## v1：网格寻路系统
+
 ## 已完成的事项
 
 - **需求确认**：PRD.md 已与用户逐条确认（交付形态、多线程、避让算法、渲染、编辑器、贴地、事件接口、演示行为、地图规模、转弯平滑共 11 个决策点）

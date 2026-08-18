@@ -1,0 +1,20 @@
+{
+    "name": "GridPathfinding.NavMesh.Editor",
+    "rootNamespace": "GridPathfinding.NavMesh.EditorTools",
+    "references": [
+        "GridPathfinding.NavMesh.Runtime",
+        "GridPathfinding.NavMesh.Demo",
+        "Unity.AI.Navigation"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

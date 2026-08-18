@@ -125,3 +125,104 @@
 | Burst 编译首次耗时 | 属一次性成本，文档说明 |
 | RVO 1000 人全配对 O(n²) | 空间哈希限制邻居数（≤8），保证 O(n) |
 | 1000 人同时请求寻路导致尖峰 | 请求队列分帧限流 + 相同目标区域共享路径 |
+
+---
+
+# 第二部分：NavMesh 大规模寻路系统（v2 扩展）
+
+## 8. 概述
+
+在**完整保留 v1 网格寻路系统全部功能**的前提下，新增基于 **Unity 内置导航网格（NavMesh）数据**的寻路子系统：利用 `NavMeshQuery` 在 C# Job 中多线程并行寻路，移动 / 避让 / 贴地等重计算全部 Burst + Jobs 化，主线程只做调度。目标：**1000 个 NPC 自由寻路 + 互相避让，Standalone Release ≥ 250 FPS**（Editor Play 尽力逼近，记录实测参考值）。
+
+## 9. 已确认的关键决策（v2）
+
+| 决策点 | 结论 |
+|---|---|
+| 与 v1 关系 | 独立子模块并存：`Assets/PathFinding/NavMesh/`，v1 网格系统代码零改动、功能全部保留 |
+| NavMesh 数据来源 | Unity 内置 NavMesh + 官方包 com.unity.ai.navigation（`NavMeshSurface` 组件烘焙） |
+| 寻路执行方式 | `NavMeshQuery`（`UnityEngine.Experimental.AI`）在 C# Job 内多线程并行 `CalculatePath`。**技术事实**：NavMeshQuery 底层为 native 调用，无法被 Burst 编译，寻路 Job 为「多线程 Job、非 Burst」；这是官方支持的标准用法（ECS 示例同） |
+| 其余重计算 | 移动、RVO 避让、空间哈希等纯数学计算全部 Burst 编译，复用 v1 `SimulationJobs` |
+| 不使用 NavMeshAgent | 主线程组件，1000 个实例性能不达标；本系统自研 Job 化移动 |
+| 路径角点提取 | CalculatePath 得到多边形走廊后，用漏斗算法（string pulling）输出平滑角点；失败时回退多边形中心点 |
+| 贴地方式 | Job 内 NavMesh 高度采样（`MapLocation` / `MoveAlongSurface`），贴合烘焙地形，不做物理射线 |
+| 动态阻碍 | 两者都要：RVO 避让（默认常开）+ `NavMeshObstacle` 雕刻演示（可开关，限量同时激活，文档说明其主线程开销） |
+| 帧率考核 | **Standalone Release ≥ 250 FPS**；Editor Play 尽力（记录实测值，不作为硬性验收） |
+| 演示 | 新增独立 NavMeshDemo 场景，与 v1 Demo 场景并存互不影响 |
+
+## 10. 功能需求（v2）
+
+### N1 NavMesh 烘焙
+- `Packages/manifest.json` 增加 com.unity.ai.navigation（官方包，非第三方插件）
+- 演示场景用 `NavMeshSurface` 烘焙：起伏地形 + 静态障碍建筑，agent radius / height 适配 NPC 尺寸
+- 提供编辑器菜单一键烘焙（及运行时 `BuildNavMesh()` 能力，供 PlayMode 测试使用）
+
+### N2 NavMesh 数据访问
+- 运行时通过 `NavMeshWorld.GetDefaultWorld()` 获取内置导航网格数据，零拷贝供 Job 访问
+- 起点 / 终点用 `MapLocation` 就近吸附到 NavMesh；目标不可达时取最近可达点，保证 NPC 不卡死
+
+### N3 Job 化寻路
+- 路径请求队列分帧限流（默认每帧 ≤ 64 条，可配置），避免 1000 NPC 同时请求造成尖峰
+- Job 内 `NavMeshQuery.CalculatePath` → 多边形走廊 → 漏斗算法输出路径角点，写入 agent 固定路点槽位
+- 每个 worker 线程独立的 `NavMeshQuery` 实例，避免并发竞争
+
+### N4 移动与避让
+- 复用 v1 `SimulationJobs`（Burst）：pure pursuit 路径跟随 + 轻量 RVO + 空间哈希邻居查询 + 前方左/中/右检测
+- 位置/速度双缓冲 SoA，主线程只调度、不碰数据
+
+### N5 贴地
+- Job 内 NavMesh 高度采样贴合烘焙地形起伏，无物理射线、无 `Physics` 依赖
+
+### N6 躲避事件接口
+- `NavMeshPathAgent` 组件暴露与 v1 一致的 `OnObstacleAhead` 事件（阻挡者、距离、Left/Right/Center 方位、相对速度），业务层自播动画
+
+### N7 动态阻碍（演示）
+- NPC 间避让默认走自研 RVO Job
+- 演示场景提供可开关的 `NavMeshObstacle`（carve）动态障碍：限量同时激活，UI 标注其会触发主线程局部重烘焙
+
+### N8 演示场景
+- 编辑器菜单一键生成 `NavMeshDemo.unity`：烘焙好的地形 + 障碍、1000 NPC `DrawMeshInstanced` 渲染、随机漫游、右键指挥、FPS / 队列长度调试面板
+- 与 v1 `Demo.unity` 并存，可分别打开测试
+
+### N9 可移植性
+- 子系统全部代码在 `Assets/PathFinding/NavMesh/` 内，仅依赖 Unity 内置包 + com.unity.ai.navigation
+- README 增补 NavMesh 子系统接入步骤
+
+## 11. 技术架构（v2 概要）
+
+```
+主线程                              Worker 线程 (Jobs)
+┌──────────────────────┐          ┌────────────────────────────────┐
+│ NavMeshPathManager   │          │ NavMeshPathfindJob (非Burst)    │
+│  PathRequestQueue ───┼─────────▶│   NavMeshQuery.CalculatePath   │
+│  NavMeshPathAgent    │          │   + 漏斗算法取角点              │
+│  InstancedRenderer   │◀─────────┼│ BuildSpatialHashJob (Burst)    │
+│  (躲避事件派发)       │  双缓冲   │ MoveAgentsJob (Burst, 复用 v1)  │
+└──────────────────────┘          │ NavMeshSnapJob (非Burst, 高度)  │
+                                  └────────────────────────────────┘
+```
+
+- `Assets/PathFinding/NavMesh/Runtime/`：NavMeshPathManager、NavMeshPathAgent、Core（数据结构/漏斗算法）、Jobs
+- `Assets/PathFinding/NavMesh/Editor/`：一键烘焙 + 一键生成演示场景菜单
+- `Assets/PathFinding/NavMesh/Demo/`：演示控制与渲染（渲染器尽量复用 v1）
+- `Assets/PathFinding/NavMesh/Tests/`：PlayMode 冒烟测试
+
+## 12. 验收标准（v2）
+
+1. Standalone Release：1000 NPC 漫游 + 右键指挥，实测 ≥ 250 FPS；Editor Play 记录实测参考值
+2. NPC 沿 NavMesh 正确寻路并绕开烘焙的静态障碍
+3. NPC 间 RVO 避让不穿模、不卡死；`OnObstacleAhead` 正确报告左/右/正前方位
+4. NPC 全程贴合烘焙地形起伏，无悬空 / 下陷
+5. NavMeshObstacle 雕刻开关演示正常，开启时帧率下降可解释
+6. v1 网格系统回归无损：原冒烟测试通过、`Demo.unity` 行为不变
+7. `Assets/PathFinding/NavMesh/` 可整体拷贝到全新 Unity 2022 工程正常工作
+
+## 13. 风险与对策（v2）
+
+| 风险 | 对策 |
+|---|---|
+| NavMeshQuery 无法 Burst 编译 | 寻路本身多线程并行已足够快；计算密集的移动/避让用 Burst 弥补 |
+| Editor Play 250 FPS 受编辑器开销限制 | 硬性考核以 Standalone Release 为准；Editor 给参考值 + 性能模式开关 |
+| 漏斗算法实现复杂度 / 正确性 | 冒烟测试覆盖可达性与卡死检测；角点提取失败时回退多边形中心点路径 |
+| NavMeshObstacle 雕刻触发主线程局部重烘焙 | 演示默认关闭，限量同时激活，UI 明确标注开销来源 |
+| 1000 NPC 同时请求寻路尖峰 | 请求队列分帧限流（≤64/帧） |
+| 烘焙与 GridConfig 数据冲突 | 两子系统数据完全独立，场景各自持有 |

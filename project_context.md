@@ -1,12 +1,16 @@
-# 项目上下文：NPC 大规模网格寻路系统
+# 项目上下文：NPC 大规模寻路系统（网格 v1 + NavMesh v2）
 
-Unity 2022 可复用 NPC 网格寻路系统：1000 NPC 同时寻路 + 互相避让 + 斜坡贴地，目标 Editor Play ≥ 200 FPS。需求与验收标准见根目录 `PRD.md`，接入文档见 `Assets/PathFinding/README.md`。
+Unity 2022 可复用 NPC 寻路系统，两套子系统并存：
+- **v1 网格寻路**（`Assets/PathFinding/Runtime` 等）：1000 NPC A* + RVO + 斜坡贴地，目标 Editor Play ≥ 200 FPS
+- **v2 NavMesh 寻路**（`Assets/PathFinding/NavMesh/`）：Unity 内置导航网格数据 + NavMeshQuery 多线程 Job 寻路 + RVO 避让 + NavMesh 高度贴地，目标 Standalone ≥ 250 FPS
+
+需求与验收标准见根目录 `PRD.md`（v2 见第 8~13 节），接入文档见 `Assets/PathFinding/README.md`。
 
 ## 技术栈
 
 - 引擎：Unity 2022.3.62f3（本机编辑器 `C:\software\UnityEditor\2022.3.62f3\Editor\Unity.exe`）
 - 语言：C#（.NET Standard 2.1）
-- 性能栈：Burst Compiler 1.8.18 + C# Job System（Unity.Collections 2.5.1、Unity.Mathematics 1.3.2），全部 Unity 内置包，零第三方插件
+- 性能栈：Burst Compiler 1.8.18 + C# Job System（Unity.Collections 2.5.1、Unity.Mathematics 1.3.2）+ AI Navigation 1.1.5（NavMeshSurface/烘焙，v2 用），全部 Unity 官方包，零第三方插件
 - 测试：com.unity.test-framework 1.4.5（PlayMode）
 - 渲染管线：Built-in（材质用内置 Standard shader）
 
@@ -33,6 +37,13 @@ Assets/PathFinding/
 │   └── DemoGround.cs         # 程序化起伏地面+斜坡，MeshCollider，layer=Default(0)
 └── Tests/PlayMode/
     └── SimulationSmokeTest.cs # 1000 agent 600 帧冒烟测试
+Assets/PathFinding/NavMesh/   # v2 NavMesh 子系统（asmdef/命名空间 GridPathfinding.NavMesh.*）
+├── Runtime/                  # NavMeshPathManager（镜像 GridManager 调度）/ NavMeshPathAgent
+│   ├── Core/                 # NavMeshPathData + FunnelAlgorithm（漏斗算法，无 [BurstCompile]）
+│   └── Jobs/                 # NavMeshPathfindJob（非Burst，NavMeshQuery 多线程）/ NavMeshSimulationJobs（Burst移动RVO + 高度采样）
+├── Editor/                   # NavMeshDemoSceneBuilder（菜单 GridPathfinding/Create NavMesh Demo Scene，可 -executeMethod）
+├── Demo/                     # NavMeshDemo.unity（已生成+已烘焙 NavMeshData）/ Controller / InstancedRenderer
+└── Tests/PlayMode/           # NavMeshSimulationSmokeTest（运行时 BuildNavMesh，1000 agent / 600 帧）
 Packages/manifest.json        # Burst/Collections/Mathematics/test-framework
 BurstJobsGuide.md             # Burst + Jobs 入门教程与本 Demo 调用解析
 ```
@@ -74,7 +85,14 @@ LateUpdate：CompleteAll → 交换双缓冲 → 冷却到期的 agent 触发 Np
 3. Grid Painter 笔刷手感实测调优
 4. 可选：A* scratch 常驻化；修 SimulationJobs.cs 的 CS0618 过时警告
 
-## 已知坑点与注意事项
+## 已知坑点与注意事项（v2 新增）
+
+- **NavMeshQuery 不能 Burst 编译**：native 调用；寻路/高度采样 Job 挂 [BurstCompile] 会失败，保持普通 IJobParallelFor 即可（多线程已够快）
+- **NavMeshQuery 非线程安全**：Manager Awake 预分配 JobsUtility.MaxJobThreadCount 个 Persistent 实例，Job 内 `[NativeSetThreadIndex]` 索引；`NativeArray<NavMeshQuery>` 需 `[NativeDisableContainerSafetyRestriction]`（嵌套 native container 限制），线程安全由 thread-index 结构性保证
+- 寻路流程：MapLocation 吸附 → BeginFindPath/EndFindPath 得走廊（接受 PartialResult）→ GetPortalPoints → 漏斗取角点；scratch 上限 256 多边形，超长路径截断到最后门廊；全失败回退 NoPath
+- 生成 v2 场景（batchmode）：`-executeMethod GridPathfinding.NavMesh.EditorTools.NavMeshDemoSceneBuilder.CreateScene`
+
+## 已知坑点与注意事项（v1）
 
 - **PathfindBatchJob 的 scratch 必须用 Allocator.Temp**：它是主线程 Schedule().Complete() 同步执行，IsExecutingJob==false，用 TempJob 必抛 InvalidOperationException
 - **AStarSolver 不能挂 [BurstCompile]**：被 Burst job 内联调用即可；挂了会被当 direct-call 入口，Burst 不允许入口按值传 struct（BC1064/BC1067）
@@ -88,4 +106,4 @@ LateUpdate：CompleteAll → 交换双缓冲 → 冷却到期的 agent 触发 Np
 
 ---
 
-最近更新：2026-08-17（首个可运行版本：编译 0 错误，冒烟测试 1000 agent / 600 帧通过）
+最近更新：2026-08-18（v2 NavMesh 子系统完成：编译 0 错误，v1+v2 冒烟测试全通过，NavMeshDemo.unity 已生成并烘焙；v1 首个可运行版本见 progress.md）

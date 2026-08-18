@@ -8,4 +8,7 @@ EditorBuildSettings:
   - enabled: 1
     path: Assets/PathFinding/Demo/Demo.unity
     guid: 9df94dddfe597874d94bbf7d2f448a99
+  - enabled: 1
+    path: Assets/PathFinding/NavMesh/Demo/NavMeshDemo.unity
+    guid: 8f1b8b8cf48bfec45b60a12024b995f4
   m_configObjects: {}
